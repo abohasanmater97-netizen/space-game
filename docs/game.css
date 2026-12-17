@@ -53,12 +53,11 @@
 @media(min-width:1024px) and (max-height:840px) {
   .capture { max-height: 51svh; }
 }
-.hero--photo .hero__facts {
-  background: #040f23;
-  padding: 1.35rem 1.6rem;
-  border-radius: 10px;
-  border-top: 1px solid #284861;
-  text-shadow: none;
+@media(min-width:1024px) {
+  .hero.hero--photo { background: #010c23; }
+  .hero--photo > .hero__bg {
+    mask-image: linear-gradient(to bottom, #000 69%, #0002 87%, transparent 100%);
+  }
 }
 @media(max-width:480px) {
   footer.closing > .wrap { grid-template-columns: minmax(0,1fr); }
