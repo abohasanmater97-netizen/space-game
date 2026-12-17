@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+highscore*.txt
+highscore*.json
+settings.json
+.venv/
+venv/
+.env*
+*.spec
+build/
+dist/
+.taste-skill/
+*.log
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
