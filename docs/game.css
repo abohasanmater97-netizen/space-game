@@ -1,0 +1,68 @@
+:root {
+  --p-bg: #000000; --p-surface: #0d0d0d; --p-ink: #ffffff; --p-muted: #999999;
+  --p-accent: #93f1f7; --p-accent-ink: #000000; --p-action: #93f1f7; --p-action-ink: #000000;
+  --p-inv-bg: #9ae187; --p-inv-surface: #8bcc7a; --p-inv-ink: #000000; --p-inv-muted: #24391e;
+  --p-inv-accent: #000000; --p-inv-accent-ink: #9ae187; --p-inv-action: #000000; --p-inv-action-ink: #9ae187;
+  --font-display: "Familjen Grotesk", system-ui, sans-serif;
+  --font-text: "Familjen Grotesk", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  --display-weight: 400;
+  --display-tracking: -0.03em;
+  --display-tracking-xl: -0.04em;
+}
+.edition {
+  font: 500 .94rem/1.5 var(--font-mono);
+  text-transform: uppercase;
+  letter-spacing: .16em;
+  color: var(--p-accent);
+  margin-bottom: 1rem;
+}
+.hero--photo .hero__lead { max-width: 37ch; }
+.hero--photo .hero__facts { text-shadow: 0 1px 5px #00102a, 0 0 12px #000; }
+.hero--photo .hero__facts dt { color: white; }
+.hero--photo .hero__text { text-shadow: 0 2px 8px #000c; }
+.hero--photo .btn { text-shadow: none; }
+.hero--photo .btn--secondary { background: #06142b; }
+.capture {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 56svh;
+  object-fit: contain;
+  margin-top: var(--s-7);
+}
+#gameplay, #ships { --h: 1; }
+#ships { background: #050915; }
+@media(min-width:1024px) {
+  .hero--photo h1 { font-size: clamp(66px, 7vw, 118px); font-weight: 600; }
+  .hero--photo .hero__lead { max-width: min(35vw, 37ch); }
+}
+@media(max-width:1023px) {
+  .hero--photo .hero__text { text-shadow: none; }
+}
+.pilot-tip { display: none; }
+@media(max-width:1023px) {
+  .pilot-tip { display: block; font-size: 18px; line-height: 1.5; margin-top: 1.5rem; max-width: 38ch; color: #c4d7e6; }
+  .section-head--split { display: block; }
+  .section-head--split h2 { margin-bottom: 1.5rem; }
+}
+@media(max-width:480px) {
+  header.nav:not(.is-open) .nav__actions { display: none; }
+  header.nav:not(.is-open) .nav__actions + .nav__toggle { margin-left: auto; }
+}
+@media(min-width:1024px) and (max-height:840px) {
+  .capture { max-height: 51svh; }
+}
+.hero--photo .hero__facts {
+  background: #040f23;
+  padding: 1.35rem 1.6rem;
+  border-radius: 10px;
+  border-top: 1px solid #284861;
+  text-shadow: none;
+}
+@media(max-width:480px) {
+  footer.closing > .wrap { grid-template-columns: minmax(0,1fr); }
+  .closing__cta, .closing__links { min-width: 0; }
+  .closing__cta .btn--wide { padding-inline: 12px; font-size: 17px; }
+  .closing__cta h2 { font-size: 42px; }
+}
