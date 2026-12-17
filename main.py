@@ -6,17 +6,21 @@ Ships : Vanguard (balanced) / Juggernaut (tank) / Phantom (piercing speedster) /
 Pad   : stick / D-pad move - X or R2 fire - O / Square / Triangle bomb - L1 or R1 TEAM ULTIMATE - OPTIONS pause
 P1    : W A S D + SPACE (bomb B, ultimate E) / mouse      P2: Arrows + R-CTRL (bomb R-SHIFT, ultimate /)
 P3    : Numpad 8 4 5 6 + 0 (bomb ., ultimate +)           P4: I J K L + U (bomb O, ultimate Y)
-M = music   V = volume   P / ESC = pause   F11 = fullscreen
+H = guide   F = reduced effects   M = music   V = volume   P / ESC = pause   F11 = fullscreen
 """
 import array
-import json
 import math
 import os
 import random
+import sys
 import threading
+from functools import lru_cache
+from pathlib import Path
 from typing import NamedTuple
 
 import pygame
+
+from storage import load_scores, load_settings, save_scores, save_settings
 
 # let SDL talk to PlayStation pads natively (rumble, Bluetooth) and keep reading them when the window is in the background
 for _k in ("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "SDL_JOYSTICK_HIDAPI_PS4", "SDL_JOYSTICK_HIDAPI_PS5",
@@ -50,14 +54,16 @@ def make_font(size):
 F_S, F_M, F_L, F_XL = make_font(20), make_font(30), make_font(64), make_font(110)
 
 
+@lru_cache(maxsize=384)
+def _label(font, s, color):
+    # Most HUD labels stay the same from frame to frame.
+    return font.render(s, True, color), font.render(s, True, (0, 0, 0))
+
+
 def text(surf, s, font, color, pos, anchor="topleft", alpha=255):
-    img = font.render(s, True, color)
-    shadow = font.render(s, True, (0, 0, 0))
-    if alpha < 255:
-        img.set_alpha(alpha)
-        shadow.set_alpha(min(alpha, 150))
-    else:
-        shadow.set_alpha(150)
+    img, shadow = _label(font, s, color)
+    img.set_alpha(alpha)
+    shadow.set_alpha(min(alpha, 150))
     r = img.get_rect()
     setattr(r, anchor, pos)
     surf.blit(shadow, r.move(2, 2))
@@ -71,8 +77,10 @@ def text(surf, s, font, color, pos, anchor="topleft", alpha=255):
 SOUNDS = {}
 SOUND_ON = False
 SFX_STEPS = [0.0, 0.3, 0.6, 1.0]      # master sound-effects volume (press V to change)
-sfx_idx = 2
-MUSIC_ON = True                        # press M to toggle
+settings = load_settings()
+sfx_idx = settings["volume"]
+REDUCED_FX = settings["reduced_fx"]
+MUSIC_ON = settings["music"]                        # press M to toggle
 MUSIC_VOL = 0.30
 MUSIC_RAW = {}                         # filled by a background thread
 MUSIC = {}
@@ -302,6 +310,15 @@ def make_player():
 
 
 def make_enemy(kind):
+    if kind == "sentinel":
+        s = pygame.Surface((64, 60), pygame.SRCALPHA)
+        sym(s, (30, 100, 140), [(32, 6), (1, 15), (5, 53), (23, 37)], 64)
+        sym(s, (92, 245, 243), [(3, 16), (8, 49), (14, 22)], 64)
+        pygame.draw.circle(s, (5, 22, 45), (32, 28), 20)
+        pygame.draw.circle(s, (70, 210, 245), (32, 28), 19, 3)
+        pygame.draw.circle(s, (255, 152, 65), (32, 28), 11)
+        pygame.draw.circle(s, (255, 250, 184), (32, 28), 6)
+        return s
     if kind == "grunt":
         s = pygame.Surface((50, 46), pygame.SRCALPHA)
         pygame.draw.ellipse(s, (110, 30, 40), (0, 20, 50, 22))
@@ -369,6 +386,21 @@ def make_boss(kind):
     pygame.draw.circle(s, (25, 25, 40), (int(w * .5), int(h * .55)), int(h * .17))
     pygame.draw.circle(s, core, (int(w * .5), int(h * .55)), int(h * .13))
     pygame.draw.circle(s, (255, 255, 255), (int(w * .5), int(h * .55)), int(h * .06))
+    # Inset wing panels, vents and the segmented reactor collar.
+    for side in (-1, 1):
+        def wing(u, v):
+            return int(w * (.5 + side * u)), int(h * v)
+        pygame.draw.polygon(s, (14, 25, 51), [wing(.41, .35), wing(.24, .48),
+                                              wing(.22, .78), wing(.39, .64)])
+        for i in range(5):
+            v = .39 + i * .053
+            pygame.draw.line(s, light, wing(.39, v), wing(.26, v + .105), 4)
+        pygame.draw.line(s, core, wing(.48, .3), wing(.45, .7), 3)
+        pygame.draw.line(s, light, wing(.07, .82), wing(.12, .76), 4)
+    for i in range(12):
+        theta = TAU * i / 12
+        pos = (int(w * .5 + math.cos(theta) * h * .19), int(h * .55 + math.sin(theta) * h * .19))
+        pygame.draw.circle(s, light if i % 3 else core, pos, 3)
     for ox in (.2, .8):
         pygame.draw.circle(s, (30, 30, 45), (int(w * ox), int(h * .78)), 14)
         pygame.draw.circle(s, core, (int(w * ox), int(h * .78)), 8)
@@ -376,16 +408,17 @@ def make_boss(kind):
 
 
 PLAYER_IMG = make_player()
-ENEMY_KINDS = ["grunt", "zigzag", "shooter", "kamikaze", "tank"]
+ENEMY_KINDS = ["sentinel", "grunt", "zigzag", "shooter", "kamikaze", "tank"]
 ENEMY_IMGS = {k: make_enemy(k) for k in ENEMY_KINDS}
 ENEMY_HIT = {k: whiten(v) for k, v in ENEMY_IMGS.items()}
-ENEMY_COL = {"grunt": (255, 90, 90), "zigzag": (200, 110, 255), "shooter": (80, 230, 120),
+ENEMY_COL = {"sentinel": (95, 245, 240), "grunt": (255, 90, 90), "zigzag": (200, 110, 255), "shooter": (80, 230, 120),
              "kamikaze": (255, 170, 40), "tank": (170, 180, 215)}
 BOSS_IMGS = {k: make_boss(k) for k in ("guardian", "queen", "destroyer")}
 BOSS_HIT = {k: whiten(v) for k, v in BOSS_IMGS.items()}
 
 # power-ups: key -> (color, letter, label)
 PU = {
+    "T": ((100, 240, 225), "T", "TIME WARP!"),
     "W": ((255, 210, 0), "W", "WEAPON UP!"),
     "S": ((0, 220, 255), "S", "SHIELD!"),
     "H": ((90, 255, 120), "+", "LIFE +1"),
@@ -393,7 +426,7 @@ PU = {
     "R": ((255, 140, 0), "R", "RAPID FIRE!"),
 }
 PU_KEYS = list(PU.keys())
-PU_WEIGHTS = [30, 18, 18, 12, 22]
+PU_WEIGHTS = [12, 30, 18, 18, 12, 22]
 
 
 def make_pu(color, letter):
@@ -546,25 +579,51 @@ def bar(surf, x, y, w, h, frac, color, back=(30, 34, 60)):
 # ============================================================
 #  BACKGROUND + STARS
 # ============================================================
-def make_background():
+@lru_cache(maxsize=3)
+def make_background(sector=0):
+    """Bake three sky palettes once, using a separate random stream from combat."""
+    rng = random.Random(77 + sector)
+    palette = [(40, 156, 244), (60, 219, 176), (250, 119, 54)]
+    tint = palette[sector]
     bg = pygame.Surface((W, H))
-    for y in range(H):
-        t = y / H
-        pygame.draw.line(bg, (int(4 + 16 * t), int(4 + 5 * t), int(16 + 34 * t)), (0, y), (W, y))
-    neb = pygame.Surface((W, H), pygame.SRCALPHA)
-    for _ in range(9):
-        c = random.choice([(120, 40, 200), (40, 90, 220), (200, 40, 120), (30, 160, 170)])
-        cx, cy, rad = random.randint(0, W), random.randint(0, H), random.randint(140, 320)
-        part = pygame.Surface((rad * 2, rad * 2), pygame.SRCALPHA)
-        steps = 24
-        for i in range(steps):
-            r = int(rad * (1 - i / steps))
-            pygame.draw.circle(part, (*c, int(34 * (i + 1) / steps)), (rad, rad), r)
-        neb.blit(part, (cx - rad, cy - rad))
-    bg.blit(neb, (0, 0))
-    pygame.draw.circle(bg, (28, 44, 92), (1080, 150), 95)
-    pygame.draw.circle(bg, (38, 62, 125), (1060, 135), 80)
-    pygame.draw.circle(bg, (50, 80, 150), (1045, 122), 55)
+    bg.fill((3, 8, 23))
+    # A diagonal dust lane with soft-edged gas clouds.
+    dust = pygame.Surface((W // 4, H // 4))
+    for _ in range(140):
+        x = rng.randrange(dust.get_width())
+        y = int(148 - x * .35 + rng.gauss(0, 32))
+        radius = rng.randrange(12, 54)
+        cloud = pygame.Surface((radius * 2, radius * 2))
+        for r in range(radius, 0, -1):
+            color = tuple(round(c * .035 * (1 - r / radius)) for c in tint)
+            pygame.draw.circle(cloud, color, (radius, radius), r)
+        dust.blit(cloud, (x - radius, y - radius), special_flags=pygame.BLEND_RGB_ADD)
+    bg.blit(pygame.transform.smoothscale(dust, (W, H)), (0, 0), special_flags=pygame.BLEND_RGB_ADD)
+    for _ in range(2100):
+        light = rng.randrange(18, 90)
+        bg.set_at((rng.randrange(W), rng.randrange(H)), (light, light, light + 16))
+    # A shaded crescent at the edge of the playfield.
+    cx, cy = [(1190, 298), (38, 302), (1114, 540)][sector]
+    radius = (185, 230, 270)[sector]
+    planet = pygame.Surface((2 * radius + 2, 2 * radius + 2), pygame.SRCALPHA)
+    center = radius + 1
+    for r in range(radius + 55, 0, -1):
+        if r > radius:
+            light = .22 * (1 - (r - radius) / 55) ** 3
+        else:
+            light = .08 + .49 * (r / radius) ** 10
+        color = tuple(int(base + c * light) for base, c in zip((3, 8, 23), tint))
+        if r > radius:
+            pygame.draw.circle(bg, color, (cx, cy), r)
+        else:
+            pygame.draw.circle(planet, color, (center, center), r)
+    offset = -1 if sector == 1 else 1
+    # Mask the night side inside the disk, leaving the atmosphere visible.
+    shadow = pygame.Surface(planet.get_size(), pygame.SRCALPHA)
+    shadow.fill((255, 255, 255, 255))
+    pygame.draw.circle(shadow, (6, 13, 32, 255), (center + offset * 30, center + 33), radius - 2)
+    planet.blit(shadow, (0, 0), special_flags=pygame.BLEND_RGBA_MIN)
+    bg.blit(planet, (cx - center, cy - center))
     return bg
 
 
@@ -1247,6 +1306,7 @@ class Player:
 
 
 ENEMY_TYPES = {
+    "sentinel": dict(hp=4, spd=94, pts=45),
     "grunt": dict(hp=1, spd=170, pts=10),
     "zigzag": dict(hp=1, spd=190, pts=15),
     "shooter": dict(hp=3, spd=110, pts=25),
@@ -1280,6 +1340,13 @@ class Enemy:
         elif k == "zigzag":
             self.y += self.spd * dt
             self.x = max(30, min(W - 30, self.x0 + math.sin(self.t * 3) * 110))
+        elif k == "sentinel":
+            self.y += self.spd * dt
+            self.x = max(40, min(W - 40, self.x0 + 130 * math.sin(self.t * 1.8)))
+            self.shot -= dt
+            if self.shot <= 0 and 60 < self.y < H - 100:
+                self.shot = 2.2
+                g.ring(self.x, self.y, 8, self.t, 165, (255, 165, 65), 6)
         elif k == "shooter":
             if self.y < self.hold_y:
                 self.y += self.spd * 1.8 * dt
@@ -1569,13 +1636,13 @@ MISSIONS: list[dict] = [
     dict(title="Untouchable", goal="Destroy 15 enemies without being hit", type="perfect", target=15,
          kinds=["zigzag", "shooter", "kamikaze"], speed=1.15, delay=0.7),
     dict(title="Armored Convoy", goal="Destroy 25 enemies", type="kills", target=25,
-         kinds=["tank", "grunt", "shooter", "kamikaze"], speed=1.1, delay=0.7),
+         kinds=["tank", "grunt", "sentinel", "shooter", "kamikaze"], speed=1.1, delay=0.7),
     dict(title="Hell Storm", goal="Survive 35 seconds", type="survive", target=35,
-         kinds=["grunt", "zigzag", "shooter", "kamikaze", "tank"], speed=1.3, delay=0.45),
+         kinds=["grunt", "zigzag", "shooter", "kamikaze", "tank", "sentinel"], speed=1.3, delay=0.45),
     dict(title="BOSS: Hive Queen", goal="Defeat the Hive Queen", type="boss", boss="queen",
          kinds=["grunt"], speed=1.1, delay=5.0),
     dict(title="Ghost Run", goal="Destroy 20 enemies without being hit", type="perfect", target=20,
-         kinds=["zigzag", "shooter", "kamikaze", "tank"], speed=1.3, delay=0.55),
+         kinds=["zigzag", "shooter", "kamikaze", "tank", "sentinel"], speed=1.3, delay=0.55),
     dict(title="FINAL BOSS: The Destroyer", goal="Defeat the Destroyer", type="boss", boss="destroyer",
          kinds=["grunt"], speed=1.2, delay=5.5),
 ]
@@ -1613,28 +1680,6 @@ def draw_sky(surf):
         pygame.draw.line(surf, col, (m[0], m[1]), (m[0] - m[2] * 0.12, m[1] - m[3] * 0.12), 2)
 
 
-SCORE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "highscores.json")
-
-
-def load_scores():
-    try:
-        with open(SCORE_FILE) as f:
-            return {str(k): int(v) for k, v in json.load(f).items()}
-    except Exception:
-        return {}
-
-
-def save_scores(d):
-    try:
-        with open(SCORE_FILE, "w") as f:
-            json.dump(d, f)
-    except Exception:
-        pass
-
-
-# ============================================================
-#  PlayStation-style button icons for the on-screen hints
-# ============================================================
 def draw_btn(surf, kind, x, y, r=11):
     cols = {"X": (120, 160, 255), "O": (255, 110, 110), "S": (255, 140, 210), "T": (120, 235, 160)}
     c = cols[kind]
@@ -1684,9 +1729,39 @@ def draw_box(surf, rect, col, alpha=170, width=3):
     pygame.draw.rect(surf, col, rect, width, border_radius=14)
 
 
+BOSS_RUSH = [mission for mission in MISSIONS if mission["type"] == "boss"]
+MODES = ("Campaign", "Boss Rush")
+AQUA = (128, 245, 247)
+WHITE = (244, 249, 255)
+MUTED = (176, 201, 223)
+F_TITLE = make_font(76)
+F_BUTTON = make_font(25)
+pygame.display.set_icon(SHIP_IMGS[0][0])
+
+
+@lru_cache(maxsize=1)
+def cover():
+    path = Path(__file__).parent / "docs" / "cover.jpg"
+    if not path.exists():
+        return BG
+    img = pygame.image.load(str(path)).convert()
+    scale = max(W / img.get_width(), H / img.get_height())
+    img = pygame.transform.smoothscale_by(img, scale)
+    frame = pygame.Rect(0, 0, W, H)
+    frame.center = img.get_rect().center
+    return img.subsurface(frame).copy()
+
+
+MODE_RECT = pygame.Rect(70, 296, 450, 60)
+PLAYERS_RECT = MODE_RECT.move(0, 70)
+LAUNCH_RECT = MODE_RECT.move(0, 154)
+HELP_RECT = pygame.Rect(70, 538, 240, 45)
+
+
 class Game:
     def __init__(self):
         self.state = "menu"      # menu / select / playing / paused / shop / game_over / win
+        self.rush = False
         self.nplayers = 1
         self.players = [Player(i) for i in range(4)]
         self.act = self.players[:1]
@@ -1740,7 +1815,27 @@ class Game:
         self.reset()
 
     # ---------- setup ----------
+    @property
+    def route(self):
+        return BOSS_RUSH if self.rush else MISSIONS
+
+    @property
+    def score_key(self):
+        return ("rush-" if self.rush else "") + str(self.nplayers)
+
+    @property
+    def shop_next(self):
+        return self.mi < len(self.route) - 1 and (self.rush or self.mi + 1 in SHOP_AFTER)
+
+    def switch_mode(self):
+        self.rush = not self.rush
+        sfx("select")
+
     def reset(self):
+        self.best_chain = 0
+        self.shake = self.flash = self.banner_t = 0.0
+        self.heal_cd = [0.0] * 4
+        self.notice = ""
         n = self.nplayers
         self.act = self.players[:n]
         for slot, p in enumerate(self.act):
@@ -1758,7 +1853,11 @@ class Game:
         self.begin_mission()
 
     def begin_mission(self):
-        self.mission = MISSIONS[self.mi]
+        self.mission = self.route[self.mi]
+        self.chain = 0
+        self.chain_time = self.warp = 0.0
+        self.bullets.clear()
+        self.pickups.clear()
         self.progress = 0.0
         self.mtime = 0.0
         self.phase = "brief"           # brief -> fight -> clear
@@ -1770,6 +1869,7 @@ class Game:
         self.missiles.clear()
         self.beams.clear()
         self.ult_state = ""
+        self.banner_t = 0.0
         for p in self.act:
             p.solid = False
         if self.mission["type"] == "boss":
@@ -1811,7 +1911,7 @@ class Game:
         return sum(p.score for p in self.act)
 
     def best(self):
-        return max(self.high.get(str(self.nplayers), 0), self.team_score() if self.state != "menu" else 0)
+        return max(self.high.get(self.score_key, 0), self.team_score() if self.state != "menu" else 0)
 
     def nearest(self, x, y):
         al = self.alive_players()
@@ -1874,16 +1974,25 @@ class Game:
             pad.rumble(0.6, 0.6, 200)               # tells the family which pad is which player
             if role == "A":
                 self.open_select()
+            elif role in ("DU", "DD", "X"):
+                self.switch_mode()
+            elif role == "BACK":
+                self.state = "guide"
             elif role == "DR":
                 self.nplayers = min(4, self.nplayers + 1)
             elif role == "DL":
                 self.nplayers = max(1, self.nplayers - 1)
+        elif self.state == "guide":
+            if role in ("A", "B", "BACK"):
+                self.state = "menu"
         elif self.state == "select":
             if 0 <= slot < n:
                 if role == "A":
                     self.sel_lock(slot)
                 elif role == "B":
                     self.sel_unlock(slot)
+            if role == "BACK":
+                self.state = "menu"
             if role == "START" and all(self.locked[:n]):
                 self.start_from_select()
         elif self.state == "shop":
@@ -1915,21 +2024,37 @@ class Game:
 
     # ---------- events ----------
     def handle(self, ev):
+        global REDUCED_FX
         if ev.type == pygame.KEYDOWN:
             k = ev.key
             if k == pygame.K_F11:
-                pygame.display.toggle_fullscreen()
+                try:
+                    pygame.display.toggle_fullscreen()
+                except pygame.error:
+                    # Some SDL backends support a fixed window only.
+                    sfx("deny")
                 return True
-            if k == pygame.K_m:
-                toggle_music()
+            if k in (pygame.K_m, pygame.K_v, pygame.K_f):
+                if k == pygame.K_m:
+                    toggle_music()
+                elif k == pygame.K_v:
+                    cycle_volume()
+                else:
+                    REDUCED_FX = not REDUCED_FX
+                save_settings(MUSIC_ON, sfx_idx, REDUCED_FX)
                 return True
-            if k == pygame.K_v:
-                cycle_volume()
+            if self.state == "guide":
+                if k in (pygame.K_ESCAPE, pygame.K_RETURN, pygame.K_h, pygame.K_SPACE):
+                    self.state = "menu"
                 return True
             if self.state == "menu":
                 digits = {pygame.K_1: 1, pygame.K_2: 2, pygame.K_3: 3, pygame.K_4: 4,
                           pygame.K_KP1: 1, pygame.K_KP2: 2, pygame.K_KP3: 3, pygame.K_KP4: 4}
-                if k in digits:
+                if k in (pygame.K_TAB, pygame.K_UP, pygame.K_DOWN):
+                    self.switch_mode()
+                elif k == pygame.K_h:
+                    self.state = "guide"
+                elif k in digits:
                     self.nplayers = digits[k]
                 elif k in (pygame.K_RIGHT, pygame.K_d):
                     self.nplayers = min(4, self.nplayers + 1)
@@ -1967,7 +2092,16 @@ class Game:
             if self.state == "playing" and ev.button == 3 and self.act[0].alive:
                 self.use_bomb(self.act[0])
             elif self.state == "menu" and ev.button == 1:
-                self.open_select()
+                if MODE_RECT.collidepoint(ev.pos):
+                    self.switch_mode()
+                elif PLAYERS_RECT.collidepoint(ev.pos):
+                    self.nplayers = self.nplayers % 4 + 1
+                elif HELP_RECT.collidepoint(ev.pos):
+                    self.state = "guide"
+                elif LAUNCH_RECT.collidepoint(ev.pos):
+                    self.open_select()
+            elif self.state == "guide" and ev.button == 1:
+                self.state = "menu"
         elif ev.type in (pygame.CONTROLLERBUTTONDOWN, pygame.JOYBUTTONDOWN):
             pad = _pad_known.get(getattr(ev, "instance_id", -1))
             if pad is None:
@@ -2213,6 +2347,8 @@ class Game:
     def hurt_player(self, p):
         if not p.alive or p.inv > 0 or p.shield > 0 or self.state != "playing" or self.ult_state:
             return
+        self.chain = 0
+        self.chain_time = 0.0
         if self.mission["type"] == "perfect":
             self.progress = 0
         if p.armor > 0:                                   # armor soaks the hit
@@ -2247,7 +2383,7 @@ class Game:
             self.shake = 0.8
         self.ult_state = ""
         team = self.team_score()
-        key = str(self.nplayers)
+        key = self.score_key
         if team > self.high.get(key, 0):
             self.high[key] = team
             save_scores(self.high)
@@ -2259,7 +2395,14 @@ class Game:
         e.dead = True
         e.hp = 0
         if owner is not None:
-            owner.gain(e.pts)
+            self.chain += 1
+            self.best_chain = max(self.best_chain, self.chain)
+            self.chain_time = 2.5
+            multiplier = min(4, 1 + self.chain // 5)
+            owner.gain(e.pts * multiplier)
+            if self.chain in (5, 10, 15):
+                add_text(e.x, e.y, "CHAIN x%d" % multiplier, AQUA)
+                self.add_ult(5)
             owner.kills += 1
         explode(e.x, e.y, ENEMY_COL[e.kind], 28, 280, 4, 0.7)
         if e.kind == "tank":
@@ -2303,6 +2446,9 @@ class Game:
                 p.lives = min(p.max_lives, p.lives + 1)
         elif k == "B":
             p.bombs = min(3, p.bombs + 1)
+        elif k == "T":
+            self.warp = 6.0
+            add_ring(p.x, p.y, 600, PU["T"][0], 0.55)
         elif k == "R":
             p.rapid = 10.0
         p.gain(20)
@@ -2392,6 +2538,7 @@ class Game:
         kind = random.choice(m["kinds"])
         x = random.randint(70, W - 70)
         if kind == "grunt" and random.random() < 0.15:
+            x = max(175, min(W - 175, x))
             for i in range(5):
                 self.enemies.append(Enemy("grunt", x + (i - 2) * 70, -40 - abs(i - 2) * 40, m["speed"]))
         else:
@@ -2472,6 +2619,10 @@ class Game:
             return
         if self.state != "playing":
             return
+        self.chain_time = max(0.0, self.chain_time - dt)
+        if not self.chain_time:
+            self.chain = 0
+        self.warp = max(0.0, self.warp - dt)
         if self.ult_state == "charge":
             dt *= 0.3                                                  # cinematic slow motion
         m = self.mission
@@ -2503,27 +2654,29 @@ class Game:
         elif self.phase == "clear":
             self.timer -= dt
             if self.timer <= 0:
-                if self.mi + 1 >= len(MISSIONS):
+                if self.mi + 1 >= len(self.route):
                     self.end_game("win")
-                elif (self.mi + 1) in SHOP_AFTER:
+                elif self.shop_next:
                     self.open_shop()
                 else:
                     self.mi += 1
                     self.begin_mission()
                 return
 
+        # Time Warp affects hostile movement and attacks, never player input or wave clocks.
+        hostile_dt = dt * 0.45 if self.warp else dt
         # --- move things ---
         for b in self.bullets:
             b.update(dt)
         for e in self.enemies:
-            e.update(dt, self)
+            e.update(hostile_dt, self)
         for eb in self.ebullets:
-            eb.update(dt)
+            eb.update(hostile_dt)
         for ms in self.missiles:
-            ms.update(dt, self)
+            ms.update(hostile_dt, self)
         anybeam = False
         for bm in self.beams:
-            bm.update(dt)
+            bm.update(hostile_dt)
             if not bm.fired and bm.t >= bm.warn:
                 bm.fired = True
                 sfx("beam")
@@ -2538,7 +2691,7 @@ class Game:
         for pu in self.pickups:
             pu.update(dt, alive)
         if self.boss is not None:
-            self.boss.update(dt, self)
+            self.boss.update(dt if self.boss.dying else hostile_dt, self)
         self.update_ult(real_dt)
         if self.state != "playing":
             return
@@ -2604,8 +2757,12 @@ class Game:
         # --- player bullets vs missiles ---
         for ms in self.missiles:
             for pb in self.bullets:
-                if pb.alive and ms.alive and math.hypot(pb.x - ms.x, pb.y - ms.y) < ms.r + 12:
-                    pb.alive = pb.pierce > 0
+                if pb.alive and ms.alive and id(ms) not in pb.hits and math.hypot(pb.x - ms.x, pb.y - ms.y) < ms.r + 12:
+                    pb.hits.add(id(ms))
+                    if pb.pierce > 0:
+                        pb.pierce -= 1
+                    else:
+                        pb.alive = False
                     ms.hp -= pb.dmg
                     if ms.hp <= 0:
                         ms.alive = False
@@ -2682,7 +2839,8 @@ class Game:
 
     # ---------- drawing ----------
     def draw_world(self):
-        canvas.blit(BG, (0, 0))
+        sector = self.mi if self.rush else (0 if self.mi < 5 else 1 if self.mi < 10 else 2)
+        canvas.blit(make_background(sector), (0, 0))
         draw_sky(canvas)
         for pu in self.pickups:
             pu.draw(canvas)
@@ -2761,10 +2919,16 @@ class Game:
         for p, corner in zip(self.act, ("tl", "tr", "bl", "br")):
             self.draw_panel(p, corner)
         self.draw_ult_bar()
+        if self.chain >= 2:
+            text(s, "%d CHAIN   x%d" % (self.chain, min(4, 1 + self.chain // 5)),
+                 F_XS, (255, 204, 105), (W // 2 - 100, H - 116), "center")
+            bar(s, W // 2 - 160, H - 105, 120, 4, self.chain_time / 2.5, (255, 204, 105))
+        if self.warp:
+            text(s, "TIME WARP   %.1fs" % self.warp, F_XS, AQUA, (W // 2 + 100, H - 116), "center")
         team = "TEAM  %07d" % self.team_score() if len(self.act) > 1 else "SCORE  %07d" % self.team_score()
         text(s, "%s      BEST  %07d" % (team, self.best()), F_XS, (185, 200, 235), (W // 2, H - 14), "midbottom")
 
-        text(s, "WAVE %d/%d  -  %s" % (self.mi + 1, len(MISSIONS), m["title"]), F_S, (0, 255, 170),
+        text(s, "WAVE %d/%d  -  %s" % (self.mi + 1, len(self.route), m["title"]), F_S, (0, 255, 170),
              (W // 2, 20), "midtop")
         text(s, m["goal"], F_S, (205, 215, 235), (W // 2, 46), "midtop")
         b = self.boss
@@ -2804,7 +2968,7 @@ class Game:
         if self.state == "playing" and self.phase == "brief":
             a = int(255 * max(0.0, min(1.0, self.timer / 0.5, (2.8 - self.timer) / 0.4)))
             if m["type"] == "boss":
-                if int(self.timer * 6) % 2 == 0:
+                if REDUCED_FX or int(self.timer * 6) % 2 == 0:
                     text(s, "WARNING!", F_XL, (255, 50, 50), (W // 2, H // 2 - 120), "center", a)
             else:
                 text(s, "WAVE %d" % (self.mi + 1), F_L, (0, 255, 170), (W // 2, H // 2 - 110), "center", a)
@@ -2813,7 +2977,7 @@ class Game:
         elif self.state == "playing" and self.phase == "clear":
             text(s, "WAVE CLEARED!", F_L, (0, 255, 170), (W // 2, H // 2 - 40), "center")
             text(s, "BONUS +%d     +1 LIFE" % self.bonus, F_M, (255, 220, 0), (W // 2, H // 2 + 25), "center")
-            if (self.mi + 1) in SHOP_AFTER:
+            if self.shop_next:
                 text(s, "intermission shop next...", F_S, (200, 215, 240), (W // 2, H // 2 + 70), "center")
         elif self.state == "paused":
             dim = pygame.Surface((W, H), pygame.SRCALPHA)
@@ -2823,6 +2987,8 @@ class Game:
             text(s, "ESC / P  -  Resume          Q  -  Main menu", F_M, (200, 215, 240), (W // 2, H // 2 + 20), "center")
             text(s, "M  -  Music %s          V  -  Volume %d%%" % ("ON" if MUSIC_ON else "OFF", int(SFX_STEPS[sfx_idx] * 100)),
                  F_S, (160, 180, 220), (W // 2, H // 2 + 70), "center")
+            text(s, "F  -  Reduced effects %s" % ("ON" if REDUCED_FX else "OFF"),
+                 F_S, MUTED, (W // 2, H // 2 + 98), "center")
             if self.notice:
                 text(s, self.notice, F_M, (255, 120, 120), (W // 2, H // 2 + 125), "center")
             if any(PADS):
@@ -2833,12 +2999,14 @@ class Game:
             s.blit(dim, (0, 0))
             if self.state == "game_over":
                 text(s, "GAME OVER", F_XL, (255, 70, 70), (W // 2, 150), "center")
-                text(s, "Reached wave %d / %d" % (self.mi + 1, len(MISSIONS)), F_M, (200, 215, 240),
+                text(s, "Reached wave %d / %d" % (self.mi + 1, len(self.route)), F_M, (200, 215, 240),
                      (W // 2, 230), "center")
             else:
                 text(s, "VICTORY!", F_XL, (255, 215, 0), (W // 2, 150), "center")
                 text(s, "You saved the galaxy!", F_M, (255, 255, 255), (W // 2, 230), "center")
-            y = 300
+            text(s, "%s    /    BEST CHAIN   %d" % (MODES[self.rush].upper(), self.best_chain),
+                 F_S, AQUA, (W // 2, 266), "center")
+            y = 306
             for p in self.act:
                 text(s, "%s  %s    %07d" % (P_NAMES[p.idx], p.ship.name, p.score), F_M, P_COLORS[p.idx], (W // 2, y), "center")
                 y += 40
@@ -2849,49 +3017,59 @@ class Game:
                 hint_row(s, [("X", "Play again"), ("O", "Menu")], y + 135)
 
     def draw_menu(self):
-        canvas.blit(BG, (0, 0))
-        draw_sky(canvas)
-        screen.blit(canvas, (0, 0))
-        t = pygame.time.get_ticks() / 1000
-        n = self.nplayers
-        text(screen, "SPACE GAME", F_XL, (0, 220, 255), (W // 2, 100), "center")
-        text(screen, "ULTIMATE EDITION", F_M, (255, 200, 0), (W // 2, 170), "center")
-        text(screen, "PLAYERS:   <  %d  >" % n, F_L, (255, 255, 255), (W // 2, 245), "center")
-        text(screen, "press 1 - 4  or  LEFT / RIGHT", F_XS, (170, 185, 220), (W // 2, 288), "center")
-        if int(t * 2) % 2 == 0:
-            text(screen, "PRESS  X  OR  ENTER  TO CHOOSE SHIPS" if any(PADS) else "PRESS ENTER TO CHOOSE SHIPS",
-                 F_M, (0, 255, 170), (W // 2, 335), "center")
-        for i in range(n):
-            cx = W * (i + 1) / (n + 1)
-            sy = 440 + math.sin(t * 2 + i) * 10
-            sh = SHIPS[SHIPS.index(SHIPS[self.players[i].cls])]
-            draw_flames(screen, cx, sy + sh.fy, sh.flames, sh.fbig)
-            img = SHIP_IMGS[self.players[i].cls][i]
-            screen.blit(img, img.get_rect(center=(int(cx), int(sy))))
-            text(screen, P_NAMES[i], F_M, P_COLORS[i], (cx, sy - 74), "center")
-            pad = PADS[i]
-            l1, l2, l3 = CTRL_LINES[i]
-            col1 = (255, 255, 255)
-            if n == 1:
-                l1, l2, l3 = "WASD  or  ARROWS", "Fire: SPACE / MOUSE   Bomb: B", "Ultimate: E"
-            if pad:
-                l1, l2, l3, col1 = "%s CONTROLLER" % pad.kind, "press O / Sq / Tri to find it", "L1 / R1 = Ultimate", (0, 255, 170)
-                if pad.flash > 0:
-                    pygame.draw.circle(screen, P_COLORS[i], (int(cx), int(sy)), int(50 + 24 * (1 - pad.flash)), 4)
-            text(screen, l1, F_S, col1, (cx, 520), "center")
-            text(screen, l2, F_XS, (185, 200, 235), (cx, 546), "center")
-            text(screen, l3, F_XS, (185, 200, 235), (cx, 568), "center")
-        if any(PADS):
-            hint_row(screen, [("X", "Choose / Fire"), ("O", "Bomb"), (None, "L1 / R1  Ultimate"),
-                              (None, "D-PAD  Players"), (None, "OPTIONS  Pause")], 606)
-        pads = sum(1 for q in PADS if q)
-        info = "M - Music %s     V - Volume %d%%     F11 - Fullscreen     Gamepads: %d" % (
-            "ON" if MUSIC_ON else "OFF", int(SFX_STEPS[sfx_idx] * 100), pads)
-        text(screen, info, F_XS, (160, 180, 220), (W // 2, 640), "center")
-        if n > 2:
-            text(screen, "Tip: keep NUM LOCK on for the numpad player", F_XS, (255, 200, 120), (W // 2, 662), "center")
-        text(screen, "BEST (%d player%s)  %07d" % (n, "" if n == 1 else "s", self.high.get(str(n), 0)),
-             F_M, (0, 255, 170), (W // 2, 692), "center")
+        screen.blit(cover(), (0, 0))
+        text(screen, "U L T I M A T E    E D I T I O N", F_S, AQUA, (70, 78))
+        text(screen, "SPACE GAME", F_TITLE, WHITE, (64, 111))
+        subtitle = "3 bosses   /   Shop between battles" if self.rush else "12 missions   /   3 bosses   /   Local co-op"
+        text(screen, subtitle, F_S, MUTED, (72, 229))
+        mouse = pygame.mouse.get_pos()
+        for rect, key, label in (
+            (MODE_RECT, "UP / DOWN", MODES[self.rush]),
+            (PLAYERS_RECT, "LEFT / RIGHT", "Solo" if self.nplayers == 1 else "%d players" % self.nplayers),
+        ):
+            hover = rect.collidepoint(mouse)
+            pygame.draw.rect(screen, (12, 37, 62) if hover else (7, 23, 46), rect, border_radius=9)
+            pygame.draw.rect(screen, AQUA if hover else (44, 83, 112), rect, 2, border_radius=9)
+            text(screen, label, F_BUTTON, WHITE, (rect.x + 22, rect.centery), "midleft")
+            text(screen, key, F_XS, AQUA, (rect.right - 22, rect.centery), "midright")
+        pygame.draw.rect(screen, WHITE if LAUNCH_RECT.collidepoint(mouse) else AQUA, LAUNCH_RECT, border_radius=9)
+        for label, font, x, anchor in (("Choose ships", F_BUTTON, 92, "midleft"),
+                                        ("X" if any(PADS) else "ENTER", F_XS, 498, "midright")):
+            img = font.render(label, True, (4, 21, 42))
+            screen.blit(img, img.get_rect(**{anchor: (x, LAUNCH_RECT.centery)}))
+        help_key = "BACK" if any(PADS) else "H"
+        text(screen, help_key + "   Flight guide", F_S, AQUA if HELP_RECT.collidepoint(mouse) else WHITE,
+             (72, HELP_RECT.centery), "midleft")
+        text(screen, "BEST   %07d" % self.best(), F_S, (255, 196, 101), (518, HELP_RECT.centery), "midright")
+        info = "M   Music %s       V   SFX %d%%       F   Reduced effects %s       F11   Fullscreen       ESC   Exit" % (
+            "on" if MUSIC_ON else "off", int(SFX_STEPS[sfx_idx] * 100), "on" if REDUCED_FX else "off")
+        pygame.draw.rect(screen, (3, 13, 32), (0, H - 60, W, 60))
+        text(screen, info, F_XS, MUTED, (70, H - 30), "midleft")
+        text(screen, "GAMEPADS   %d    /    4" % sum(bool(p) for p in PADS), F_XS, AQUA,
+             (W - 70, H - 30), "midright")
+
+    def draw_guide(self):
+        screen.blit(BG, (0, 0))
+        text(screen, "FLIGHT GUIDE", F_L, WHITE, (70, 40))
+        text(screen, "ESC   /   Return", F_S, AQUA, (W - 70, 78), "midright")
+        for i, (move, fire, ultimate) in enumerate(CTRL_LINES):
+            x = 70 + i * 290
+            text(screen, P_NAMES[i], F_M, P_COLORS[i], (x, 150))
+            for j, line in enumerate((move, fire, ultimate)):
+                text(screen, line, F_XS, WHITE, (x, 196 + j * 29))
+        lines = [
+            ("Launch", "Choose a ship with your movement keys. Press fire to lock in or bomb to unlock."),
+            ("Controller", "Stick or D-pad to move, X / A to fire, Circle / B to bomb, L1 / R1 for the team beam."),
+            ("Team beam", "Collect crystals or deal damage. At 100%, any pilot can fire the beam."),
+            ("Chain", "Take down enemies within 2.5 seconds. Every fifth kill raises your multiplier up to x4."),
+            ("Time Warp", "Fly over a teal T to slow hostile attacks for six seconds."),
+            ("Shop", "Move up or down and press fire to buy. Choose READY to launch the next wave."),
+            ("Pause", "Press P, Escape or Options to pause. Press Q while paused to leave the run."),
+        ]
+        for i, (title, body) in enumerate(lines):
+            y = 325 + 46 * i
+            text(screen, title, F_S, AQUA, (70, y))
+            text(screen, body, F_S, WHITE, (260, y))
 
     def draw_select(self):
         canvas.blit(BG, (0, 0))
@@ -2918,7 +3096,7 @@ class Game:
             cy = r.y + 158 + int(math.sin(t * 2.2 + i) * 8)
             draw_flames(screen, cx, cy + img.get_height() // 2 - 12, [o * 1.55 for o in sh.flames], sh.fbig * 1.55)
             screen.blit(img, img.get_rect(center=(cx, cy)))
-            if not locked and int(t * 3) % 2 == 0:
+            if not locked:
                 text(screen, "<", F_L, (255, 255, 255), (r.x + 22, cy), "center")
                 text(screen, ">", F_L, (255, 255, 255), (r.right - 22, cy), "center")
             text(screen, sh.name, F_M, col, (cx, r.y + 292), "center")
@@ -2932,16 +3110,18 @@ class Game:
             text(screen, sh.blurb[0], F_XS, (230, 235, 250), (cx, r.y + 418), "center")
             text(screen, sh.blurb[1], F_XS, (150, 165, 200), (cx, r.y + 438), "center")
             if locked:
-                text(screen, "READY!", F_M, (0, 255, 170), (cx, r.y + 462), "center")
-            elif int(t * 2) % 2 == 0:
+                text(screen, "READY!", F_S, (0, 255, 170), (cx, r.y + 462), "center")
+            else:
                 text(screen, "PRESS X TO LOCK IN" if pad else "PRESS FIRE TO LOCK IN", F_XS, (255, 220, 100),
                      (cx, r.y + 462), "center")
         if all(self.locked[:n]):
-            text(screen, "STARTING IN %d ..." % (int(self.count) + 1), F_M, (0, 255, 170), (W // 2, 626), "center")
+            text(screen, "STARTING IN %d ..." % (math.ceil(self.count)), F_M, (0, 255, 170), (W // 2, 626), "center")
         else:
             hint_row(screen, [("X", "Lock in"), ("O", "Back"), (None, "D-PAD / STICK  Change ship")], 626)
-        text(screen, "Keyboard: LEFT / RIGHT change   FIRE key lock in   BOMB key unlock   ESC menu",
-             F_XS, (150, 165, 200), (W // 2, 664), "center")
+        for i in range(n):
+            cx = x0 + i * (cw + gap) + cw // 2
+            for j, line in enumerate(CTRL_LINES[i]):
+                text(screen, line, F_XS, P_COLORS[i] if j == 0 else MUTED, (cx, 657 + 20 * j), "center")
 
     def draw_shop(self):
         canvas.blit(BG, (0, 0))
@@ -2949,7 +3129,7 @@ class Game:
         screen.blit(canvas, (0, 0))
         n = len(self.act)
         text(screen, "INTERMISSION SHOP", F_L, (255, 215, 0), (W // 2, 56), "center")
-        text(screen, "WAVE %d CLEARED  -  spend your points!        auto-start in %d s" % (self.mi + 1, int(self.shop_t) + 1),
+        text(screen, "WAVE %d CLEARED  -  spend your points!        auto-start in %d s" % (self.mi + 1, math.ceil(self.shop_t)),
              F_S, (200, 215, 240), (W // 2, 104), "center")
         gap = 16
         cw = min(300, (W - 80 - gap * (n - 1)) // n)
@@ -2994,6 +3174,9 @@ class Game:
         text(screen, "Keyboard: UP / DOWN choose   FIRE buy   BOMB cancel ready", F_XS, (150, 165, 200), (W // 2, 690), "center")
 
     def draw(self):
+        if self.state == "guide":
+            self.draw_guide()
+            return
         if self.state == "menu":
             self.draw_menu()
             return
@@ -3006,11 +3189,11 @@ class Game:
         self.draw_world()
         screen.fill((0, 0, 0))
         ox = oy = 0
-        if self.shake > 0:
+        if self.shake > 0 and not REDUCED_FX:
             mag = int(14 * min(1.0, self.shake))
             ox, oy = random.randint(-mag, mag), random.randint(-mag, mag)
         screen.blit(canvas, (ox, oy))
-        if self.flash > 0:
+        if self.flash > 0 and not REDUCED_FX:
             FLASH.set_alpha(int(220 * min(1.0, self.flash / 0.6)))
             screen.blit(FLASH, (0, 0))
         self.draw_hud()
@@ -3020,6 +3203,18 @@ class Game:
 def main():
     init_joys()
     game = Game()
+    if "--smoke-test" in sys.argv:
+        if cover() is BG:
+            raise FileNotFoundError("Missing launch artwork")
+        game.draw()
+        game.open_select()
+        game.draw()
+        game.start_from_select()
+        game.update(1 / FPS)
+        game.draw()
+        pygame.display.flip()
+        pygame.quit()
+        return
     running = True
     while running:
         dt = min(clock.tick(FPS) / 1000, 0.05)
@@ -3029,8 +3224,10 @@ def main():
             elif not game.handle(event):
                 running = False
         update_sky(dt)
-        update_fx(dt)
+        if game.state != "paused":
+            update_fx(dt)
         game.update(dt)
+        pygame.mouse.set_visible(game.state in ("menu", "guide"))
         game.draw()
         music_poll(game)
         pygame.display.flip()
