@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/abohasanmater97-netizen/space-game/releases/latest/download/SpaceGame.exe"><strong>Download for Windows</strong></a>
+  <a href="https://github.com/abohasanmater97-netizen/space-game/raw/refs/heads/main/SpaceGame.exe"><strong>Download SpaceGame.exe for Windows</strong></a>
   &nbsp; · &nbsp; <a href="https://abohasanmater97-netizen.github.io/space-game/">Game website</a>
   &nbsp; · &nbsp; <a href="https://github.com/abohasanmater97-netizen/space-game/releases">Release notes</a>
   &nbsp; · &nbsp; <a href="#run-from-source">Run with Python</a>
@@ -18,7 +18,7 @@
 
 ## First flight
 
-1. Open [SpaceGame.exe](https://github.com/abohasanmater97-netizen/space-game/releases/latest/download/SpaceGame.exe) on 64-bit Windows. It includes Python and Pygame.
+1. Download and open [SpaceGame.exe](https://github.com/abohasanmater97-netizen/space-game/raw/refs/heads/main/SpaceGame.exe) on 64-bit Windows. It includes Python and Pygame. If you used **Code → Download ZIP**, extract the ZIP and double-click **SpaceGame.exe** next to **README.md**.
 2. Use **Up / Down** to choose Campaign or Boss Rush. Use **Left / Right** or **1–4** to set the number of players.
 3. Press **Enter**. Each pilot uses their movement keys to choose a ship, then presses fire to lock in. The countdown starts when everyone is ready.
 
